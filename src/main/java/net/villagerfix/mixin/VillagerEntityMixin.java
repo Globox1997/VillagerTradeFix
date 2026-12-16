@@ -1,115 +1,99 @@
 package net.villagerfix.mixin;
 
-import java.util.ArrayList;
-import java.util.List;
-
-import org.slf4j.Logger;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.npc.villager.AbstractVillager;
+import net.minecraft.world.entity.npc.villager.Villager;
+import net.minecraft.world.entity.npc.villager.VillagerData;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.trading.MerchantOffer;
+import net.minecraft.world.item.trading.MerchantOffers;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+import net.villagerfix.VillagerFixMain;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 
-import com.mojang.logging.LogUtils;
+@Mixin(Villager.class)
+public abstract class VillagerEntityMixin extends AbstractVillager {
+    @Unique
+    private final Map<String, MerchantOffers> villagerfix$offers = new LinkedHashMap<>();
 
-import org.spongepowered.asm.mixin.injection.At;
-
-import net.minecraft.entity.EntityType;
-import net.minecraft.entity.effect.StatusEffects;
-import net.minecraft.entity.passive.MerchantEntity;
-import net.minecraft.entity.passive.VillagerEntity;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.nbt.NbtCompound;
-import net.minecraft.nbt.NbtOps;
-import net.minecraft.util.Util;
-import net.minecraft.util.math.MathHelper;
-import net.minecraft.village.TradeOffer;
-import net.minecraft.village.TradeOfferList;
-import net.minecraft.village.VillagerData;
-import net.minecraft.world.World;
-import net.villagerfix.VillagerFixMain;
-
-@Mixin(VillagerEntity.class)
-public abstract class VillagerEntityMixin extends MerchantEntity {
-
-    private static final Logger LOGGER = LogUtils.getLogger();
-    private List<TradeOfferList> offerList = new ArrayList<TradeOfferList>();
-    private List<String> jobList = new ArrayList<String>();
-
-    public VillagerEntityMixin(EntityType<? extends MerchantEntity> entityType, World world) {
-        super(entityType, world);
+    protected VillagerEntityMixin(EntityType<? extends AbstractVillager> type, Level level) {
+        super(type, level);
     }
 
-    @Inject(method = "readCustomDataFromNbt", at = @At("TAIL"))
-    public void readCustomDataFromNbtMixin(NbtCompound nbt, CallbackInfo info) {
-        for (int i = 0; i < nbt.getInt("JobCount"); ++i) {
-            String jobString = "OldOffer" + i;
-            jobList.add(nbt.getString(jobString + "OldWork"));
-            if (nbt.contains(jobString, 10)) {
-                TradeOfferList.CODEC.parse(this.getRegistryManager().getOps(NbtOps.INSTANCE), nbt.get(jobString)).resultOrPartial(Util.addPrefix("Failed to load offers: ", LOGGER::warn))
-                        .ifPresent(offers -> {
-                            this.offerList.add(offers);
-                        });
-            }
+    @Unique
+    private static String villagerfix$profession(VillagerData data) {
+        return data.profession().unwrapKey().orElseThrow().identifier().toString();
+    }
 
+    @Inject(method = "readAdditionalSaveData", at = @At("TAIL"))
+    private void villagerfix$read(ValueInput input, CallbackInfo ci) {
+        villagerfix$offers.clear();
+        for (int i = 0; i < input.getIntOr("JobCount", 0); i++) {
+            String key = "OldOffer" + i;
+            String profession = input.getStringOr(key + "OldWork", "");
+            // Older saves used unnamespaced vanilla profession names.
+            String professionKey = profession.contains(":") ? profession : "minecraft:" + profession;
+            input.read(key, MerchantOffers.CODEC).ifPresent(offers -> villagerfix$offers.put(professionKey, offers));
         }
     }
 
-    @Inject(method = "writeCustomDataToNbt", at = @At("TAIL"))
-    public void writeCustomDataToNbtMixin(NbtCompound nbt, CallbackInfo info) {
-        for (int i = 0; i < this.jobList.size(); ++i) {
-            String jobString = "OldOffer" + i;
-            nbt.putString(jobString + "OldWork", this.jobList.get(i));
-            nbt.put(jobString, TradeOfferList.CODEC.encodeStart(this.getRegistryManager().getOps(NbtOps.INSTANCE), this.offerList.get(i)).getOrThrow());
+    @Inject(method = "addAdditionalSaveData", at = @At("TAIL"))
+    private void villagerfix$write(ValueOutput output, CallbackInfo ci) {
+        int i = 0;
+        for (var entry : villagerfix$offers.entrySet()) {
+            String key = "OldOffer" + i++;
+            output.putString(key + "OldWork", entry.getKey());
+            output.store(key, MerchantOffers.CODEC, entry.getValue());
         }
-        nbt.putInt("JobCount", this.jobList.size());
+        output.putInt("JobCount", i);
     }
 
-    @Redirect(method = "prepareOffersFor", at = @At(value = "INVOKE", target = "Lnet/minecraft/village/TradeOffer;increaseSpecialPrice(I)V", ordinal = 0))
-    private void prepareOffersForRedirect(TradeOffer tradeOffer, int amount) {
-        if (tradeOffer.getOriginalFirstBuyItem().getCount() * VillagerFixMain.CONFIG.maxReputationDiscount < MathHelper.abs(amount)) {
-            tradeOffer.increaseSpecialPrice(-MathHelper.floor((float) VillagerFixMain.CONFIG.maxReputationDiscount * tradeOffer.getOriginalFirstBuyItem().getCount()));
-        } else {
-            tradeOffer.increaseSpecialPrice(amount);
+    @Inject(method = "setVillagerData", at = @At("HEAD"))
+    private void villagerfix$remember(VillagerData data, CallbackInfo ci) {
+        Villager self = (Villager)(Object)this;
+        if (level() instanceof ServerLevel && !self.getVillagerData().profession().equals(data.profession())) {
+            villagerfix$offers.put(villagerfix$profession(self.getVillagerData()), getOffers());
         }
-    }
-
-    @Redirect(method = "prepareOffersFor", at = @At(value = "INVOKE", target = "Lnet/minecraft/village/TradeOffer;increaseSpecialPrice(I)V", ordinal = 1))
-    private void prepareOffersForRedirect(TradeOffer tradeOffer, int amount, PlayerEntity playerEntity) {
-        double d = VillagerFixMain.CONFIG.baseVillagerOfTheHeroDiscount
-                + VillagerFixMain.CONFIG.extraVillagerOfTheHeroDiscount * playerEntity.getStatusEffect(StatusEffects.HERO_OF_THE_VILLAGE).getAmplifier();
-        int k = (int) Math.floor(d * (double) tradeOffer.getOriginalFirstBuyItem().getCount());
-        tradeOffer.increaseSpecialPrice(-Math.max(k, 0));
-    }
-
-    @Inject(method = "setVillagerData", at = @At(value = "INVOKE_ASSIGN", target = "Lnet/minecraft/entity/passive/VillagerEntity;getVillagerData()Lnet/minecraft/village/VillagerData;"), locals = LocalCapture.CAPTURE_FAILSOFT)
-    private void setVillagerDataMixin(VillagerData villagerData, CallbackInfo info, VillagerData villagerData2) {
-        if (!offerList.contains(this.getOffers())) {
-            offerList.add(this.getOffers());
-            jobList.add(villagerData2.getProfession().toString());
-        }
-    }
-
-    @ModifyVariable(method = "prepareOffersFor", at = @At(value = "INVOKE_ASSIGN", target = "Lnet/minecraft/entity/passive/VillagerEntity;getReputation(Lnet/minecraft/entity/player/PlayerEntity;)I"), ordinal = 0)
-    private int prepareOffersForReputationMixin(int i) {
-        if (i > VillagerFixMain.CONFIG.maxReputation) {
-            i = VillagerFixMain.CONFIG.maxReputation;
-        }
-        return i;
     }
 
     @Override
-    public TradeOfferList getOffers() {
-        if (this.offers == null) {
-            if (this.jobList != null && this.jobList.contains(((VillagerEntity) (Object) this).getVillagerData().getProfession().toString())) {
-                this.offers = this.offerList.get(this.jobList.indexOf(((VillagerEntity) (Object) this).getVillagerData().getProfession().toString()));
-            } else {
-                this.offers = new TradeOfferList();
-                this.fillRecipes();
-            }
+    public MerchantOffers getOffers() {
+        if (offers == null && level() instanceof ServerLevel) {
+            offers = villagerfix$offers.get(villagerfix$profession(((Villager)(Object)this).getVillagerData()));
         }
-        return this.offers;
+        return super.getOffers();
     }
 
+    @Redirect(method = "updateSpecialPrices", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/npc/villager/Villager;getPlayerReputation(Lnet/minecraft/world/entity/player/Player;)I"))
+    private int villagerfix$reputation(Villager villager, Player player) {
+        return Math.min(villager.getPlayerReputation(player), VillagerFixMain.CONFIG.maxReputation);
+    }
+
+    @Redirect(method = "updateSpecialPrices", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/trading/MerchantOffer;addToSpecialPriceDiff(I)V", ordinal = 0))
+    private void villagerfix$discount(MerchantOffer offer, int amount) {
+        if (offer.getBaseCostA().getCount() * VillagerFixMain.CONFIG.maxReputationDiscount < Mth.abs(amount)) {
+            offer.addToSpecialPriceDiff(-Mth.floor((float)VillagerFixMain.CONFIG.maxReputationDiscount * offer.getBaseCostA().getCount()));
+        } else {
+            offer.addToSpecialPriceDiff(amount);
+        }
+    }
+
+    @Redirect(method = "updateSpecialPrices", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/trading/MerchantOffer;addToSpecialPriceDiff(I)V", ordinal = 1))
+    private void villagerfix$hero(MerchantOffer offer, int amount, Player player) {
+        double discount = VillagerFixMain.CONFIG.baseVillagerOfTheHeroDiscount
+                + VillagerFixMain.CONFIG.extraVillagerOfTheHeroDiscount * player.getEffect(MobEffects.HERO_OF_THE_VILLAGE).getAmplifier();
+        offer.addToSpecialPriceDiff(-Math.max((int)Math.floor(discount * offer.getBaseCostA().getCount()), 0));
+    }
 }

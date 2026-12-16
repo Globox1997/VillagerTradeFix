@@ -27,8 +27,8 @@
     "villagerfix.mixins.json"
   ],
   "depends": {
-    "java": ">=21",
-    "minecraft": ">=${minecraft_version}",
+    "java": ">=25",
+    "minecraft": "~26.4",
     "fabric-api": ">=${fabric_version}",
     "fabricloader": ">=${loader_version}",
     "cloth-config2": ">=${cloth_config_version}"
