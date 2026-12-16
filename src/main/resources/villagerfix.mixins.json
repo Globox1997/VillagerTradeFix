@@ -2,11 +2,10 @@
   "required": true,
   "minVersion": "0.8",
   "package": "net.villagerfix.mixin",
-  "compatibilityLevel": "JAVA_21",
+  "compatibilityLevel": "JAVA_25",
   "plugin": "net.villagerfix.mixin.VillagerFixMixinPlugin",
   "mixins": [
-    "VillagerEntityMixin",
-    "compat.NumismaticVillagerMixin"
+    "VillagerEntityMixin"
   ],
   "client": [],
   "injectors": {
